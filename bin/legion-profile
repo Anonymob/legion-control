@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -uo pipefail
+umask 077
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+config=${XDG_CONFIG_HOME:-$HOME/.config}/legion-control/profiles.tsv
+[[ -f $config ]] || config=$root/config/profiles.tsv
+state=${XDG_STATE_HOME:-$HOME/.local/state}/legion-control
+mkdir -p "$state" || exit 1
+log(){ printf '%s %s\n' "$(date -Is)" "$*" | tee -a "$state/events.log" >&2; }
+fail(){ log "ERROR $*"; exit 1; }
+activity(){ qdbus6 org.kde.ActivityManager /ActivityManager/Activities "$@"; }
+output=${LEGION_OUTPUT:-eDP-1}
+# Match advertised resolution and refresh, rather than assuming stable mode IDs.
+mode_id(){ awk -v out="$output" -v res="$1" -v hz="$2" '
+$1=="Output:" { active=($3==out) }
+active { for(i=1;i<=NF;i++) if($i ~ /^[0-9]+:[0-9]+x[0-9]+@[0-9.]+[*!]*$/){ split($i,a,":"); split(a[2],b,"@"); if(b[1]==res && (b[2]+0)>=hz-0.5 && (b[2]+0)<=hz+0.5){print a[1];exit}} }' ; }
+current_mode(){ awk -v out="$output" '$1=="Output:"{active=($3==out)} active{for(i=1;i<=NF;i++)if($i~/^[0-9]+:[0-9]+x[0-9]+@[0-9.]+[*!]*\*/){split($i,a,":");print a[1];exit}}'; }
+cmd=${1:-help}
+case $cmd in
+help|--help) echo 'Usage: legion-profile list | doctor | status | [--dry-run] PROFILE'; exit 0;;
+list) awk -F '\t' '!/^#/ && NF==5 {print $1 "\t" $2 "\t" $3 "\t" $5 " Hz"}' "$config"; exit;;
+esac
+[[ $EUID != 0 ]] || fail 'Run as desktop user, not root.'
+for c in qdbus6 powerprofilesctl kscreen-doctor flock; do command -v "$c" >/dev/null || fail "Missing command: $c"; done
+if [[ $cmd == doctor ]]; then
+  echo "Session: ${XDG_SESSION_TYPE:-unknown}"; echo 'Activities:'
+  ids=$(activity ListActivities) || fail 'Activity service inaccessible'
+  for id in $ids; do activity ActivityName "$id" || exit 1; done
+  powerprofilesctl list || exit 1; kscreen-doctor -o; exit $?
+fi
+if [[ $cmd == status ]]; then activity CurrentActivity; powerprofilesctl get; kscreen-doctor -o; exit; fi
+dry=0
+if [[ $cmd == --dry-run ]]; then dry=1; cmd=${2:-}; fi
+row=$(awk -F '\t' -v key="$cmd" '$1==key && NF==5 {print;exit}' "$config")
+[[ -n $row ]] || fail 'Unknown profile; use list.'
+IFS=$'\t' read -r key name power res hz <<< "$row"
+[[ $power =~ ^(balanced|performance|power-saver)$ && $res =~ ^[0-9]+x[0-9]+$ && $hz =~ ^[0-9]+$ ]] || fail 'Invalid configuration'
+exec 9>"$state/switch.lock"; flock -n 9 || fail 'Another switch is running'
+ids=$(activity ListActivities) || fail 'Cannot list activities'
+target=; count=0
+for id in $ids; do n=$(activity ActivityName "$id") || fail 'Cannot read activity name'; if [[ $n == "$name" ]]; then target=$id; ((count+=1)); fi; done
+[[ $count == 1 ]] || fail "Expected one activity named $name; found $count"
+old_activity=$(activity CurrentActivity) || fail 'Cannot read current activity'
+old_power=$(powerprofilesctl get) || fail 'Cannot read current power profile'
+screen=$(kscreen-doctor -o) || fail 'Cannot read display'
+# Strip ANSI color sequences if present.
+screen=$(printf '%s\n' "$screen" | sed -E $'s/\x1b\\[[0-9;]*m//g')
+mode=$(mode_id "$res" "$hz" <<< "$screen"); old_mode=$(current_mode <<< "$screen")
+[[ -n $mode && -n $old_mode ]] || fail "Cannot resolve requested/current mode on $output"
+log "PLAN profile=$key power=$power display=$res@$hz mode=$mode dry=$dry"
+[[ $dry == 0 ]] || exit 0
+rollback(){ log 'Attempting rollback'; kscreen-doctor "output.$output.mode.$old_mode" >/dev/null 2>&1 || log 'WARN display rollback failed'; powerprofilesctl set "$old_power" || log 'WARN power rollback failed'; activity SetCurrentActivity "$old_activity" >/dev/null || log 'WARN activity rollback failed'; }
+if ! powerprofilesctl set "$power" || [[ $(powerprofilesctl get) != "$power" ]]; then rollback; fail 'Power request failed or not verified'; fi
+if ! kscreen-doctor "output.$output.mode.$mode"; then rollback; fail 'Display request failed'; fi
+screen=$(kscreen-doctor -o | sed -E $'s/\x1b\\[[0-9;]*m//g')
+if [[ $(current_mode <<< "$screen") != "$mode" ]]; then rollback; fail 'Display change not verified'; fi
+result=$(activity SetCurrentActivity "$target") || { rollback; fail 'Activity request failed'; }
+if [[ $result != true || $(activity CurrentActivity) != "$target" ]]; then rollback; fail 'Activity change not verified'; fi
+log "SUCCESS profile=$key power=$power display=$res@$hz"
+command -v notify-send >/dev/null && notify-send 'Legion Control' "$name | $power | $hz Hz" || true

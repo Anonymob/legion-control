@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -u
+backend=$(dirname -- "${BASH_SOURCE[0]}")/legion-profile
+args=()
+while IFS=$'\t' read -r key label rest; do args+=("$key" "$label — $rest"); done < <("$backend" list)
+profile=$(kdialog --title 'Legion Control' --menu 'Select a workspace' "${args[@]}") || exit 0
+if ! message=$("$backend" "$profile" 2>&1); then kdialog --error "$message"; exit 1; fi
