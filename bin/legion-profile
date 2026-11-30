@@ -22,6 +22,10 @@ list) awk -F '\t' '!/^#/ && NF==5 {print $1 "\t" $2 "\t" $3 "\t" $5 " Hz"}' "$co
 esac
 [[ $EUID != 0 ]] || fail 'Run as desktop user, not root.'
 for c in qdbus6 powerprofilesctl kscreen-doctor flock; do command -v "$c" >/dev/null || fail "Missing command: $c"; done
+# LC-001: Isolate system power management from Python venvs.
+powerprofilesctl() {
+    /usr/bin/python3 -I /usr/bin/powerprofilesctl "$@"
+}
 if [[ $cmd == doctor ]]; then
   echo "Session: ${XDG_SESSION_TYPE:-unknown}"; echo 'Activities:'
   ids=$(activity ListActivities) || fail 'Activity service inaccessible'
