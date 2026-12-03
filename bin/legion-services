@@ -97,6 +97,18 @@ health_one() {
 action=${1:-help}
 service=${2:-}
 
+# Serialize service lifecycle operations.
+if [[ "$action" == start || "$action" == stop ]]; then
+    umask 077
+
+    lock_dir="${XDG_STATE_HOME:-$HOME/.local/state}/legion-control"
+    mkdir -p "$lock_dir" || fail "Cannot create lock directory"
+
+    exec 8>"$lock_dir/services.lock" || fail "Cannot open lock"
+
+    flock -n 8 || fail "Another service operation is running"
+fi
+
 case "$action" in
     help|--help)
         cat <<HELP

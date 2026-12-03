@@ -8,6 +8,7 @@ PROFILE="$BASE/legion-profile"
 TELEMETRY="$BASE/legion-telemetry"
 SERVICES="$BASE/legion-services"
 AI="$BASE/legion-ai"
+RESOURCES="$BASE/legion-resources"
 
 WORKSPACE="$HOME/Workspace/AI"
 TITLE="Cozy Legion | Control Center"
@@ -54,7 +55,7 @@ terminal() {
 check_backends() {
     local backend
 
-    for backend in "$PROFILE" "$TELEMETRY" "$SERVICES" "$AI"; do
+    for backend in "$PROFILE" "$TELEMETRY" "$SERVICES" "$AI" "$RESOURCES"; do
         if [[ ! -x "$backend" ]]; then
             error "Backend unavailable: $backend"
             return 1
@@ -244,8 +245,9 @@ main() {
             environments "04 | AI Laboratory" \
             diagnostics "05 | System Diagnostics" \
             workspace   "06 | Open AI Workspace" \
-            about       "07 | About Cozy Legion" \
-            quit        "08 | Exit") || exit 0
+            resources   "07 | Resource Manager" \
+            about       "08 | About Cozy Legion" \
+            quit        "09 | Exit") || exit 0
 
         case "$choice" in
             profiles)
@@ -265,6 +267,9 @@ main() {
                 ;;
             workspace)
                 open_workspace
+                ;;
+            resources)
+                report "Legion | Resource Manager" "$RESOURCES" doctor
                 ;;
             about)
                 kdialog --title "$TITLE" --msgbox \
