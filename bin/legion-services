@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+export LC_ALL=C
+
+fail() {
+    printf 'ERROR: %s\n' "$*" >&2
+    exit 1
+}
+
+unit_for() {
+    case "$1" in
+        docker) echo "docker.service" ;;
+        ollama) echo "ollama.service" ;;
+        *) return 1 ;;
+    esac
+}
+
+status_one() {
+    local service="$1"
+    local unit state enabled
+
+    unit=$(unit_for "$service") || return 1
+
+    state=$(systemctl is-active "$unit" 2>/dev/null) || true
+    enabled=$(systemctl is-enabled "$unit" 2>/dev/null) || true
+
+    printf '%-12s %-15s %s\n' \
+        "$service" "${state:-unknown}" "${enabled:-unknown}"
+}
+
+status_all() {
+    printf '%-12s %-15s %s\n' \
+        "SERVICE" "STATE" "BOOT"
+
+    status_one docker
+    status_one ollama
+}
+
+confirm() {
+    local answer
+
+    [[ -t 0 ]] || fail "Interactive confirmation required"
+
+    read -r -p "$1 [y/N]: " answer
+
+    [[ "$answer" == y || "$answer" == Y ]]
+}
+
+docker_safe_stop() {
+    local containers
+
+    if systemctl is-active --quiet docker.service; then
+        containers=$(timeout 10s sudo \
+            docker --host unix:///var/run/docker.sock ps \
+            --format '{{.Names}}') \
+            || fail "Cannot verify running containers"
+
+        if [[ -n "$containers" ]]; then
+            printf 'Running containers:\n%s\n' "$containers"
+            fail "Stop containers individually before stopping Docker"
+        fi
+    fi
+}
+
+health_one() {
+    case "$1" in
+        docker)
+            systemctl is-active --quiet docker.service \
+                || fail "Docker is not running"
+
+            timeout 10s docker \
+                --host unix:///var/run/docker.sock \
+                info --format '{{.ServerVersion}}' \
+                || fail "Docker API unavailable to current user"
+
+            echo "Docker API responding"
+            ;;
+
+        ollama)
+            systemctl is-active --quiet ollama.service \
+                || fail "Ollama is not running"
+
+            curl -fsS --max-time 5 \
+                http://127.0.0.1:11434/api/version \
+                || fail "Ollama API unavailable"
+
+            printf '\nOllama API responding\n'
+            ;;
+
+        *)
+            fail "Unknown service"
+            ;;
+    esac
+}
+
+action=${1:-help}
+service=${2:-}
+
+# Serialize service lifecycle operations.
+if [[ "$action" == start || "$action" == stop ]]; then
+    umask 077
+
+    lock_dir="${XDG_STATE_HOME:-$HOME/.local/state}/legion-control"
+    mkdir -p "$lock_dir" || fail "Cannot create lock directory"
+
+    exec 8>"$lock_dir/services.lock" || fail "Cannot open lock"
+
+    flock -n 8 || fail "Another service operation is running"
+fi
+
+case "$action" in
+    help|--help)
+        cat <<HELP
+Legion Service Manager
+
+Usage:
+  legion-services status
+  legion-services status docker
+  legion-services status ollama
+  legion-services start SERVICE
+  legion-services stop SERVICE
+  legion-services health SERVICE
+
+Supported services:
+  docker
+  ollama
+HELP
+        ;;
+
+    status)
+        if [[ -z "$service" ]]; then
+            status_all
+        else
+            status_one "$service" || fail "Unknown service"
+        fi
+        ;;
+
+    start)
+        unit=$(unit_for "$service") \
+            || fail "Unknown service"
+
+        sudo systemctl start "$unit" \
+            || fail "Service start failed"
+
+        systemctl is-active --quiet "$unit" \
+            || fail "Service did not become active"
+
+        status_one "$service"
+        ;;
+
+    stop)
+        unit=$(unit_for "$service") \
+            || fail "Unknown service"
+
+        confirm "Stop $service?" || exit 0
+
+        if [[ "$service" == docker ]]; then
+            docker_safe_stop
+
+            if systemctl cat docker.socket \
+                >/dev/null 2>&1; then
+
+                sudo systemctl stop \
+                    docker.socket docker.service \
+                    || fail "Docker stop failed"
+            else
+                sudo systemctl stop docker.service \
+                    || fail "Docker stop failed"
+            fi
+        else
+            sudo systemctl stop "$unit" \
+                || fail "Service stop failed"
+        fi
+
+        state=$(systemctl is-active "$unit") || true
+
+        [[ "$state" == inactive ]] \
+            || fail "Unexpected service state: $state"
+
+        status_one "$service"
+        ;;
+
+    health)
+        health_one "$service"
+        ;;
+
+    *)
+        fail "Unknown action; use --help"
+        ;;
+esac

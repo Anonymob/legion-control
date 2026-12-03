@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+export LC_ALL=C
+
+BASE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+CONFIG="$BASE/config/resources.tsv"
+
+section() {
+    printf '\n===== %s =====\n' "$1"
+}
+
+available() {
+    command -v "$1" >/dev/null 2>&1
+}
+
+gpu() {
+    section "GPU COMPUTE WORKLOADS"
+
+    if ! available nvidia-smi; then
+        echo "NVIDIA utilities unavailable"
+        return 2
+    fi
+
+    local workloads
+
+    if ! workloads=$(timeout 5s nvidia-smi \
+        --query-compute-apps=pid,process_name,used_gpu_memory \
+        --format=csv,noheader,nounits 2>/dev/null); then
+
+        echo "GPU workload state unknown"
+        return 2
+    fi
+
+    if [[ -z "$workloads" ]]; then
+        echo "No NVIDIA compute workloads detected"
+    else
+        printf 'PID, PROCESS, VRAM (MiB)\n'
+        printf '%s\n' "$workloads"
+    fi
+
+    return 0
+}
+
+memory() {
+    section "SYSTEM MEMORY"
+
+    awk '
+        /^MemTotal:/ {total=$2}
+        /^MemAvailable:/ {avail=$2}
+        END {
+            if(total<=0) {
+                print "Memory state unknown"
+                exit 2
+            }
+
+            percent=100*avail/total
+
+            printf "Available: %.2f GiB\n",avail/1048576
+            printf "Available memory: %.1f%%\n",percent
+
+            if(percent<10)
+                print "WARNING: Very low available memory"
+            else if(percent<25)
+                print "CAUTION: Elevated memory pressure"
+            else
+                print "Memory availability: Normal"
+        }
+    ' /proc/meminfo
+}
+
+containers() {
+    section "DOCKER WORKLOADS"
+
+    if ! systemctl is-active --quiet docker.service; then
+        echo "Docker is not reported active"
+        return 0
+    fi
+
+    if ! available docker; then
+        echo "Docker CLI unavailable"
+        return 2
+    fi
+
+    local running
+
+    if ! running=$(timeout 5s docker \
+        --host unix:///var/run/docker.sock ps \
+        --format '{{.Names}} | {{.Status}}' 2>/dev/null); then
+
+        echo "Container state unknown"
+        return 2
+    fi
+
+    if [[ -z "$running" ]]; then
+        echo "No running containers detected"
+    else
+        printf '%s\n' "$running"
+    fi
+}
+
+models() {
+    section "OLLAMA MODELS"
+
+    if ! systemctl is-active --quiet ollama.service; then
+        echo "Ollama is not reported active"
+        return 0
+    fi
+
+    if ! available ollama; then
+        echo "Ollama CLI unavailable"
+        return 2
+    fi
+
+    OLLAMA_HOST=127.0.0.1:11434 \
+        timeout 5s ollama ps || {
+            echo "Loaded model state unknown"
+            return 2
+        }
+}
+
+policies() {
+    section "WORKSPACE RESOURCE POLICIES"
+
+    [[ -r "$CONFIG" ]] || {
+        echo "Resource configuration unavailable"
+        return 2
+    }
+
+    printf '%-18s %-18s %s\n' \
+        "PROFILE" "GPU PRIORITY" "SERVICES"
+
+    awk -F '\t' '
+        !/^#/ && NF==3 {
+            printf "%-18s %-18s %s\n",$1,$2,$3
+        }
+    ' "$CONFIG"
+}
+
+recommend() {
+    section "RESOURCE RECOMMENDATIONS"
+
+    echo "Review active GPU processes before switching workloads."
+    echo "Review loaded models before allocating additional VRAM."
+    echo "Do not stop Docker while containers are running."
+    echo "Do not stop Ollama during active inference."
+    echo "Unknown workload state must not be treated as idle."
+    echo "Profile switching does not terminate workloads."
+}
+
+status() {
+    local result=0
+
+    gpu || result=2
+    memory || result=2
+    containers || result=2
+    models || result=2
+
+    return "$result"
+}
+
+case "${1:-help}" in
+    status)
+        status
+        ;;
+    gpu)
+        gpu
+        ;;
+    memory)
+        memory
+        ;;
+    containers)
+        containers
+        ;;
+    models)
+        models
+        ;;
+    policies)
+        policies
+        ;;
+    recommend)
+        recommend
+        ;;
+    doctor)
+        result=0
+        status || result=2
+        policies || result=2
+        recommend
+        exit "$result"
+        ;;
+    help|--help)
+        cat <<HELP
+Legion Resource Manager
+
+Usage:
+  legion-resources status
+  legion-resources gpu
+  legion-resources memory
+  legion-resources containers
+  legion-resources models
+  legion-resources policies
+  legion-resources recommend
+  legion-resources doctor
+
+All commands are read-only.
+HELP
+        ;;
+    *)
+        echo "Unknown command; use --help" >&2
+        exit 1
+        ;;
+esac

@@ -1,7 +1,341 @@
 #!/usr/bin/env bash
-set -u
-backend=$(dirname -- "${BASH_SOURCE[0]}")/legion-profile
-args=()
-while IFS=$'\t' read -r key label rest; do args+=("$key" "$label — $rest"); done < <("$backend" list)
-profile=$(kdialog --title 'Legion Control' --menu 'Select a workspace' "${args[@]}") || exit 0
-if ! message=$("$backend" "$profile" 2>&1); then kdialog --error "$message"; exit 1; fi
+
+set -uo pipefail
+
+BASE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+
+PROFILE="$BASE/legion-profile"
+TELEMETRY="$BASE/legion-telemetry"
+SERVICES="$BASE/legion-services"
+AI="$BASE/legion-ai"
+RESOURCES="$BASE/legion-resources"
+DOCTOR="$BASE/legion-doctor"
+
+WORKSPACE="$HOME/Workspace/AI"
+TITLE="Cozy Legion | Control Center"
+
+command -v kdialog >/dev/null || {
+    echo "KDialog is required" >&2
+    exit 1
+}
+
+error() {
+    kdialog --title "$TITLE" --error "$1"
+}
+
+report() (
+    local title="$1"
+    shift
+
+    local tmp
+    tmp=$(mktemp) || exit 1
+
+    trap 'rm -f -- "$tmp"' EXIT
+
+    if "$@" > "$tmp" 2>&1; then
+        :
+    else
+        printf '\nCommand returned an error.\n' >> "$tmp"
+    fi
+
+    kdialog \
+        --title "$title" \
+        --textbox "$tmp" 760 650
+)
+
+terminal() {
+    command -v kitty >/dev/null || {
+        error "Kitty terminal is unavailable."
+        return 1
+    }
+
+    kitty --title "Cozy Legion" "$@" \
+        >/dev/null 2>&1 &
+}
+
+check_backends() {
+    local backend
+
+    for backend in "$PROFILE" "$TELEMETRY" "$SERVICES" "$AI" "$RESOURCES" "$DOCTOR"; do
+        if [[ ! -x "$backend" ]]; then
+            error "Backend unavailable: $backend"
+            return 1
+        fi
+    done
+}
+
+profile_menu() {
+    local choice message key label rest
+    local args=()
+
+    while IFS=$'\t' read -r key label rest; do
+        [[ -n "$key" ]] || continue
+        args+=("$key" "$label — $rest")
+    done < <("$PROFILE" list)
+
+    if (( ${#args[@]} == 0 )); then
+        error "No workspace profiles found."
+        return
+    fi
+
+    choice=$(kdialog \
+        --title "Legion | Workspace Profiles" \
+        --menu "Select your workspace" \
+        "${args[@]}") || return
+
+    if ! message=$("$PROFILE" "$choice" 2>&1); then
+        error "$message"
+        return
+    fi
+
+    kdialog \
+        --title "$TITLE" \
+        --msgbox "Workspace switched successfully."
+}
+
+service_action() {
+    terminal /usr/bin/bash -c '
+        "$@"
+        result=$?
+
+        printf "\nExit status: %s\n" "$result"
+        read -r -p "Press Enter to close..."
+        exit "$result"
+    ' legion-service "$SERVICES" "$@"
+}
+
+service_menu() {
+    local choice
+
+    while true; do
+        choice=$(kdialog \
+            --title "Legion | AI Services" \
+            --menu "Manage laboratory services" \
+            status       "Service status" \
+            docker-start "Start Docker" \
+            docker-stop  "Stop Docker safely" \
+            docker-check "Docker health check" \
+            ollama-start "Start Ollama" \
+            ollama-stop  "Stop Ollama" \
+            ollama-check "Ollama health check" \
+            back         "Return to dashboard") || return
+
+        case "$choice" in
+            status)
+                report "AI Service Status" "$SERVICES" status
+                ;;
+            docker-start)
+                service_action start docker
+                ;;
+            docker-stop)
+                service_action stop docker
+                ;;
+            docker-check)
+                report "Docker Health" "$SERVICES" health docker
+                ;;
+            ollama-start)
+                service_action start ollama
+                ;;
+            ollama-stop)
+                service_action stop ollama
+                ;;
+            ollama-check)
+                report "Ollama Health" "$SERVICES" health ollama
+                ;;
+            back)
+                return
+                ;;
+        esac
+    done
+}
+
+environment_menu() {
+    local choice
+
+    while true; do
+        choice=$(kdialog \
+            --title "Legion | AI Laboratory" \
+            --menu "Select an environment or action" \
+            status        "Environment status" \
+            doctor        "Validate environments" \
+            deep-learning "Deep Learning" \
+            transformers  "Transformers" \
+            open-webui    "Open WebUI environment" \
+            vision        "Computer Vision" \
+            audio         "Audio Intelligence" \
+            agents        "AI Agents" \
+            mcp           "Model Context Protocol" \
+            garak         "NVIDIA Garak" \
+            pyrit         "Microsoft PyRIT" \
+            inspect       "Inspect AI" \
+            giskard       "Giskard" \
+            back          "Return to dashboard") || return
+
+        case "$choice" in
+            status)
+                report "AI Environment Status" "$AI" status
+                ;;
+            doctor)
+                report "AI Environment Diagnostics" "$AI" doctor
+                ;;
+            back)
+                return
+                ;;
+            *)
+                "$AI" launch "$choice" >/dev/null 2>&1 &
+                return
+                ;;
+        esac
+    done
+}
+
+diagnostics_menu() {
+    local choice
+
+    while true; do
+        choice=$(kdialog \
+            --title "Legion | Diagnostics" \
+            --menu "Select a diagnostic check" \
+            quick     "Quick workstation check" \
+            full      "Full workstation diagnostics" \
+            save      "Generate diagnostic report" \
+            security  "AI security diagnostics" \
+            profile   "Workspace profile diagnostics" \
+            hardware  "Hardware telemetry" \
+            ai        "AI environment diagnostics" \
+            services  "AI service status" \
+            back      "Return to dashboard") || return
+
+        case "$choice" in
+            quick)
+                report "Quick Diagnostics" "$DOCTOR" quick
+                ;;
+            full)
+                report "Full Diagnostics" "$DOCTOR" full
+                ;;
+            save)
+                report "Diagnostic Report" "$DOCTOR" report
+                ;;
+            security)
+                report "Security Diagnostics" "$DOCTOR" security
+                ;;
+            profile)
+                report "Profile Diagnostics" "$PROFILE" doctor
+                ;;
+            hardware)
+                report "Hardware Diagnostics" "$TELEMETRY"
+                ;;
+            ai)
+                report "AI Diagnostics" "$AI" doctor
+                ;;
+            services)
+                report "Service Diagnostics" "$SERVICES" status
+                ;;
+            back)
+                return
+                ;;
+        esac
+    done
+}
+
+open_workspace() {
+    [[ -d "$WORKSPACE" ]] || {
+        error "AI workspace not found."
+        return
+    }
+
+    xdg-open "$WORKSPACE" >/dev/null 2>&1 &
+}
+
+main() {
+    local choice
+
+    check_backends || exit 1
+
+    while true; do
+        choice=$(kdialog \
+            --title "$TITLE" \
+            --menu "COZY LEGION — Workstation Control Center" \
+            profiles    "01 | Workspace Profiles" \
+            telemetry   "02 | Hardware Telemetry" \
+            services    "03 | AI Service Manager" \
+            environments "04 | AI Laboratory" \
+            diagnostics "05 | System Diagnostics" \
+            workspace   "06 | Open AI Workspace" \
+            resources   "07 | Resource Manager" \
+            about       "08 | About Cozy Legion" \
+            quit        "09 | Exit") || exit 0
+
+        case "$choice" in
+            profiles)
+                profile_menu
+                ;;
+            telemetry)
+                report "Legion | Hardware Telemetry" "$TELEMETRY"
+                ;;
+            services)
+                service_menu
+                ;;
+            environments)
+                environment_menu
+                ;;
+            diagnostics)
+                diagnostics_menu
+                ;;
+            workspace)
+                open_workspace
+                ;;
+            resources)
+                report "Legion | Resource Manager" "$RESOURCES" doctor
+                ;;
+            about)
+                kdialog --title "$TITLE" --msgbox \
+                    "Cozy Legion Control Center
+
+Development build
+
+Arch Linux | KDE Plasma
+Modular workstation management
+
+Workspace profiles: 8
+AI environments: 11
+
+Designed for on-demand workflows."
+                ;;
+            quit)
+                exit 0
+                ;;
+        esac
+    done
+}
+
+case "${1:-}" in
+    "")
+        main
+        ;;
+    --profiles)
+        check_backends && profile_menu
+        ;;
+    --telemetry)
+        check_backends && report             "Legion | Hardware Telemetry" "$TELEMETRY"
+        ;;
+    --services)
+        check_backends && service_menu
+        ;;
+    --ai)
+        check_backends && environment_menu
+        ;;
+    --diagnostics)
+        check_backends && diagnostics_menu
+        ;;
+    --resources)
+        check_backends && report             "Legion | Resource Manager" "$RESOURCES" doctor
+        ;;
+    --help)
+        printf '%s\\n'             'Usage: legion-control [OPTION]'             '--profiles'             '--telemetry'             '--services'             '--ai'             '--diagnostics'             '--resources'
+        ;;
+    *)
+        echo "Unknown option: $1" >&2
+        exit 1
+        ;;
+esac

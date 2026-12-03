@@ -1,0 +1,9 @@
+# profile	gpu_priority	service_policy
+personal	shared	on-demand
+ai	compute	on-demand
+engineering	development	on-demand
+cybersecurity	laboratory	on-demand
+creative	rendering	on-demand
+gaming	graphics	minimize-idle
+focus	minimal	minimize-idle
+remote	minimal	on-demand
