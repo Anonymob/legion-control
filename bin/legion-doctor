@@ -1,0 +1,334 @@
+#!/usr/bin/env bash
+
+set -uo pipefail
+umask 077
+
+export LC_ALL=C
+
+BASE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+ROOT="$HOME/Workspace/AI"
+
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/legion-control"
+LOG_DIR="$STATE/diagnostics"
+
+PASS=0
+WARN=0
+FAIL=0
+
+pass() {
+    printf '[PASS] %s\n' "$*"
+    ((PASS+=1))
+    return 0
+}
+
+warn() {
+    printf '[WARN] %s\n' "$*"
+    ((WARN+=1))
+    return 0
+}
+
+fail() {
+    printf '[FAIL] %s\n' "$*"
+    ((FAIL+=1))
+    return 0
+}
+
+section() {
+    printf '\n========== %s ==========\n' "$1"
+}
+
+check_command() {
+    if command -v "$1" >/dev/null 2>&1; then
+        pass "$1 available"
+    else
+        fail "$1 unavailable"
+    fi
+}
+
+check_directory() {
+    if [[ -d "$1" ]]; then
+        pass "$1"
+    else
+        fail "Missing directory: $1"
+    fi
+}
+
+run_check() {
+    local label="$1"
+    shift
+
+    printf '\n--- %s ---\n' "$label"
+
+    if timeout 90s "$@"; then
+        pass "$label completed"
+    else
+        local result=$?
+        fail "$label returned exit status $result"
+    fi
+}
+
+system_check() {
+    section "SYSTEM"
+
+    printf 'Hostname: %s\n' "$(hostname)"
+    printf 'Kernel: %s\n' "$(uname -r)"
+    printf 'Architecture: %s\n' "$(uname -m)"
+    printf 'Desktop: %s\n' "${XDG_CURRENT_DESKTOP:-unknown}"
+    printf 'Session: %s\n' "${XDG_SESSION_TYPE:-unknown}"
+
+    for cmd in bash kdialog kitty qdbus6 \
+        kscreen-doctor powerprofilesctl \
+        systemctl flock timeout nvidia-smi
+    do
+        check_command "$cmd"
+    done
+}
+
+backend_check() {
+    section "LEGION CONTROL BACKENDS"
+
+    local backend
+
+    for backend in legion-control legion-profile \
+        legion-telemetry legion-services \
+        legion-ai legion-resources legion-doctor
+    do
+        if [[ -x "$BASE/$backend" ]] &&
+           bash -n "$BASE/$backend"; then
+            pass "$backend syntax and permissions"
+        else
+            fail "$backend missing or invalid"
+        fi
+    done
+}
+
+storage_check() {
+    section "STORAGE AND WORKSPACE"
+
+    check_directory "$ROOT"
+    check_directory "$ROOT/Projects"
+    check_directory "$ROOT/Environments"
+    check_directory "$ROOT/Services"
+
+    df -h "$HOME"
+
+    local used
+    used=$(df -P "$HOME" |
+        awk 'NR==2 {gsub(/%/,"",$5); print $5}')
+
+    if [[ "$used" =~ ^[0-9]+$ ]]; then
+        if (( used >= 95 )); then
+            fail "Critical disk usage: ${used}%"
+        elif (( used >= 85 )); then
+            warn "High disk usage: ${used}%"
+        else
+            pass "Disk usage: ${used}%"
+        fi
+    else
+        warn "Cannot determine disk usage"
+    fi
+}
+
+hardware_check() {
+    section "HARDWARE"
+
+    run_check "Hardware telemetry" \
+        "$BASE/legion-telemetry"
+
+    if timeout 5s nvidia-smi -L; then
+        pass "NVIDIA GPU accessible"
+    else
+        fail "NVIDIA GPU unavailable"
+    fi
+}
+
+profile_check() {
+    section "WORKSPACE PROFILES"
+
+    local profiles
+
+    if profiles=$("$BASE/legion-profile" list); then
+        printf '%s\n' "$profiles"
+
+        local count
+        count=$(printf '%s\n' "$profiles" |
+            awk 'NF {n++} END {print n+0}')
+
+        if [[ "$count" == 8 ]]; then
+            pass "Eight workspace profiles available"
+        else
+            warn "Unexpected profile count: $count"
+        fi
+    else
+        fail "Cannot read workspace profiles"
+    fi
+
+    run_check "Plasma profile diagnostics" \
+        "$BASE/legion-profile" doctor
+}
+
+ai_check() {
+    section "AI LABORATORY"
+
+    run_check "Python environment status" \
+        "$BASE/legion-ai" status
+
+    run_check "Python environment validation" \
+        "$BASE/legion-ai" doctor
+}
+
+service_check() {
+    section "AI SERVICES"
+
+    run_check "Service status" \
+        "$BASE/legion-services" status
+
+    local service state
+
+    for service in docker ollama; do
+        state=$(systemctl is-active \
+            "$service.service" 2>/dev/null) || true
+
+        case "$state" in
+            active)
+                run_check "$service health" \
+                    "$BASE/legion-services" health "$service"
+                ;;
+            inactive)
+                pass "$service inactive (on-demand operation)"
+                ;;
+            failed)
+                fail "$service is in failed state"
+                ;;
+            *)
+                warn "$service state: ${state:-unknown}"
+                ;;
+        esac
+    done
+}
+
+resource_check() {
+    section "RESOURCE MANAGEMENT"
+
+    run_check "Resource inspection" \
+        "$BASE/legion-resources" doctor
+}
+
+security_check() {
+    section "AI SECURITY"
+
+    local project="$ROOT/Projects/ai-security"
+    local script="$project/doctor.sh"
+
+    if [[ ! -f "$script" ]]; then
+        fail "Security diagnostic script missing"
+        return
+    fi
+
+    if bash -n "$script"; then
+        pass "Security diagnostic script syntax"
+    else
+        fail "Security diagnostic script invalid"
+    fi
+
+    if [[ -x "$script" ]]; then
+        pass "Security diagnostic script executable"
+    else
+        warn "Security diagnostic script not executable"
+    fi
+
+    echo "Existing diagnostic script: $script"
+    echo "Runtime execution requires explicit review."
+}
+
+summary() {
+    section "DIAGNOSTIC SUMMARY"
+
+    printf 'Passed:   %s\n' "$PASS"
+    printf 'Warnings: %s\n' "$WARN"
+    printf 'Failed:   %s\n' "$FAIL"
+
+    if (( FAIL > 0 )); then
+        echo "RESULT: ATTENTION REQUIRED"
+        return 1
+    elif (( WARN > 0 )); then
+        echo "RESULT: HEALTHY WITH WARNINGS"
+        return 0
+    else
+        echo "RESULT: CHECKS PASSED"
+        return 0
+    fi
+}
+
+quick() {
+    system_check
+    backend_check
+    storage_check
+    service_check
+}
+
+full() {
+    quick
+    hardware_check
+    profile_check
+    ai_check
+    resource_check
+    security_check
+}
+
+case "${1:-help}" in
+    quick)
+        quick
+        summary
+        ;;
+    full)
+        full
+        summary
+        ;;
+    hardware)
+        hardware_check
+        summary
+        ;;
+    ai)
+        ai_check
+        summary
+        ;;
+    security)
+        security_check
+        summary
+        ;;
+    report)
+        mkdir -p "$LOG_DIR" || exit 1
+
+        report=$(mktemp \
+            "$LOG_DIR/legion-doctor-$(date +%Y%m%d-%H%M%S)-XXXXXX.log") \
+            || exit 1
+
+        "$BASE/legion-doctor" full 2>&1 | tee "$report"
+        result=("${PIPESTATUS[@]}")
+
+        printf '\nReport saved: %s\n' "$report"
+
+        (( result[1] == 0 )) || exit 2
+        exit "${result[0]}"
+        ;;
+    help|--help)
+        cat <<HELP
+Cozy Legion Diagnostics Engine
+
+Usage:
+  legion-doctor quick
+  legion-doctor full
+  legion-doctor hardware
+  legion-doctor ai
+  legion-doctor security
+  legion-doctor report
+
+Diagnostics do not automatically repair the system.
+HELP
+        ;;
+    *)
+        echo "Unknown command; use --help" >&2
+        exit 1
+        ;;
+esac

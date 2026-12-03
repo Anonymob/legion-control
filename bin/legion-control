@@ -9,6 +9,7 @@ TELEMETRY="$BASE/legion-telemetry"
 SERVICES="$BASE/legion-services"
 AI="$BASE/legion-ai"
 RESOURCES="$BASE/legion-resources"
+DOCTOR="$BASE/legion-doctor"
 
 WORKSPACE="$HOME/Workspace/AI"
 TITLE="Cozy Legion | Control Center"
@@ -55,7 +56,7 @@ terminal() {
 check_backends() {
     local backend
 
-    for backend in "$PROFILE" "$TELEMETRY" "$SERVICES" "$AI" "$RESOURCES"; do
+    for backend in "$PROFILE" "$TELEMETRY" "$SERVICES" "$AI" "$RESOURCES" "$DOCTOR"; do
         if [[ ! -x "$backend" ]]; then
             error "Backend unavailable: $backend"
             return 1
@@ -195,6 +196,10 @@ diagnostics_menu() {
         choice=$(kdialog \
             --title "Legion | Diagnostics" \
             --menu "Select a diagnostic check" \
+            quick     "Quick workstation check" \
+            full      "Full workstation diagnostics" \
+            save      "Generate diagnostic report" \
+            security  "AI security diagnostics" \
             profile   "Workspace profile diagnostics" \
             hardware  "Hardware telemetry" \
             ai        "AI environment diagnostics" \
@@ -202,6 +207,18 @@ diagnostics_menu() {
             back      "Return to dashboard") || return
 
         case "$choice" in
+            quick)
+                report "Quick Diagnostics" "$DOCTOR" quick
+                ;;
+            full)
+                report "Full Diagnostics" "$DOCTOR" full
+                ;;
+            save)
+                report "Diagnostic Report" "$DOCTOR" report
+                ;;
+            security)
+                report "Security Diagnostics" "$DOCTOR" security
+                ;;
             profile)
                 report "Profile Diagnostics" "$PROFILE" doctor
                 ;;
