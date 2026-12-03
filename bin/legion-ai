@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+
+# Interactive shell initialization.
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
+    if [[ -r "$HOME/.bashrc" ]]; then
+        source "$HOME/.bashrc"
+    fi
+
+    if [[ -n ${LEGION_AI_VENV:-} ]]; then
+        source "$LEGION_AI_VENV/bin/activate"
+        unset LEGION_AI_VENV
+    fi
+
+    return
+fi
+
+set -uo pipefail
+
+ROOT="$HOME/Workspace/AI"
+SELF=$(realpath -- "${BASH_SOURCE[0]}")
+
+declare -A ENVS=(
+    [deep-learning]="Projects/deep-learning/.venv"
+    [transformers]="Environments/transformers"
+    [open-webui]="Environments/open-webui"
+    [vision]="Environments/computer-vision"
+    [audio]="Environments/audio"
+    [agents]="Environments/agents"
+    [mcp]="Environments/mcp"
+    [garak]="Environments/Security/garak"
+    [pyrit]="Environments/Security/pyrit"
+    [inspect]="Environments/Security/inspect"
+    [giskard]="Environments/Security/giskard"
+)
+
+declare -A PROJECTS=(
+    [deep-learning]="Projects/deep-learning"
+    [transformers]="Projects/transformers"
+    [open-webui]="Services/OpenWebUI"
+    [vision]="Projects/computer-vision"
+    [audio]="Projects/audio-intelligence"
+    [agents]="Projects/agents"
+    [mcp]="Projects/agents"
+    [garak]="Projects/ai-security"
+    [pyrit]="Projects/ai-security"
+    [inspect]="Projects/ai-security"
+    [giskard]="Projects/ai-security"
+)
+
+KEYS=(
+    deep-learning transformers open-webui
+    vision audio agents mcp
+    garak pyrit inspect giskard
+)
+
+fail() {
+    printf 'ERROR: %s\n' "$*" >&2
+    exit 1
+}
+
+validate_key() {
+    [[ -n "$1" ]] || fail "Environment required"
+
+    local item
+
+    for item in "${KEYS[@]}"; do
+        [[ "$item" == "$1" ]] && return 0
+    done
+
+    fail "Unknown environment: $1"
+}
+
+resolve_env() {
+    validate_key "$1"
+    VENV="$ROOT/${ENVS[$1]}"
+    PROJECT="$ROOT/${PROJECTS[$1]}"
+}
+
+validate_env() {
+    [[ -f "$VENV/pyvenv.cfg" ]] \
+        || fail "Environment configuration missing: $VENV"
+
+    [[ -x "$VENV/bin/python" ]] \
+        || fail "Python executable missing: $VENV"
+
+    [[ -r "$VENV/bin/activate" ]] \
+        || fail "Activation script missing: $VENV"
+
+    [[ -d "$PROJECT" ]] \
+        || fail "Project directory missing: $PROJECT"
+}
+
+list_envs() {
+    local key
+
+    for key in "${KEYS[@]}"; do
+        printf '%-18s %s\n' "$key" "${ENVS[$key]}"
+    done
+}
+
+status_envs() {
+    local key path version
+
+    printf '%-18s %-12s %s\n' \
+        "ENVIRONMENT" "STATUS" "PYTHON"
+
+    for key in "${KEYS[@]}"; do
+        path="$ROOT/${ENVS[$key]}"
+
+        if [[ -x "$path/bin/python" &&
+              -f "$path/pyvenv.cfg" &&
+              -r "$path/bin/activate" ]]; then
+
+            if version=$(timeout 5s \
+                "$path/bin/python" -I --version 2>&1); then
+
+                printf '%-18s %-12s %s\n' \
+                    "$key" "READY" "$version"
+            else
+                printf '%-18s %-12s %s\n' \
+                    "$key" "ERROR" "Python failed"
+            fi
+        else
+            printf '%-18s %-12s %s\n' \
+                "$key" "MISSING" "-"
+        fi
+    done
+}
+
+show_info() {
+    resolve_env "$1"
+    validate_env
+
+    printf 'Environment: %s\n' "$1"
+    printf 'Python path: %s\n' "$VENV/bin/python"
+    printf 'Project: %s\n' "$PROJECT"
+
+    printf 'Python version: '
+    "$VENV/bin/python" -I --version
+
+    printf '\nVirtual environment configuration:\n'
+    cat "$VENV/pyvenv.cfg"
+
+    printf '\nDisk usage:\n'
+    du -sh "$VENV"
+}
+
+doctor() {
+    local key path failures=0
+
+    for key in "${KEYS[@]}"; do
+        path="$ROOT/${ENVS[$key]}"
+
+        if [[ -f "$path/pyvenv.cfg" &&
+              -x "$path/bin/python" &&
+              -r "$path/bin/activate" &&
+              -d "$ROOT/${PROJECTS[$key]}" ]] &&
+           timeout 5s "$path/bin/python" -I \
+               -c 'import sys; assert sys.prefix != sys.base_prefix' \
+               >/dev/null 2>&1; then
+
+            printf '[PASS] %s\n' "$key"
+        else
+            printf '[FAIL] %s\n' "$key"
+            ((failures+=1))
+        fi
+    done
+
+    printf '\nFailed checks: %s\n' "$failures"
+    (( failures == 0 ))
+}
+
+action=${1:-help}
+key=${2:-}
+
+case "$action" in
+    help|--help)
+        cat <<HELP
+Legion AI Environment Manager
+
+Usage:
+  legion-ai list
+  legion-ai status
+  legion-ai info ENVIRONMENT
+  legion-ai shell ENVIRONMENT
+  legion-ai launch ENVIRONMENT
+  legion-ai doctor
+HELP
+        ;;
+
+    list)
+        list_envs
+        ;;
+
+    status)
+        status_envs
+        ;;
+
+    info)
+        show_info "$key"
+        ;;
+
+    shell)
+        resolve_env "$key"
+        validate_env
+
+        cd -- "$PROJECT" || exit 1
+
+        export LEGION_AI_VENV="$VENV"
+
+        printf '\nCozy Legion | AI Laboratory\n'
+        printf 'Environment: %s\n' "$key"
+        printf 'Workspace: %s\n\n' "$PROJECT"
+
+        exec /usr/bin/bash --rcfile "$SELF" -i
+        ;;
+
+    launch)
+        resolve_env "$key"
+        validate_env
+
+        command -v kitty >/dev/null \
+            || fail "Kitty terminal unavailable"
+
+        exec kitty \
+            --title "Legion AI - $key" \
+            --directory "$PROJECT" \
+            "$SELF" shell "$key"
+        ;;
+
+    doctor)
+        doctor
+        ;;
+
+    *)
+        fail "Unknown action; use --help"
+        ;;
+esac
