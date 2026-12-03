@@ -309,4 +309,33 @@ Designed for on-demand workflows."
     done
 }
 
-main "$@"
+case "${1:-}" in
+    "")
+        main
+        ;;
+    --profiles)
+        check_backends && profile_menu
+        ;;
+    --telemetry)
+        check_backends && report             "Legion | Hardware Telemetry" "$TELEMETRY"
+        ;;
+    --services)
+        check_backends && service_menu
+        ;;
+    --ai)
+        check_backends && environment_menu
+        ;;
+    --diagnostics)
+        check_backends && diagnostics_menu
+        ;;
+    --resources)
+        check_backends && report             "Legion | Resource Manager" "$RESOURCES" doctor
+        ;;
+    --help)
+        printf '%s\\n'             'Usage: legion-control [OPTION]'             '--profiles'             '--telemetry'             '--services'             '--ai'             '--diagnostics'             '--resources'
+        ;;
+    *)
+        echo "Unknown option: $1" >&2
+        exit 1
+        ;;
+esac
